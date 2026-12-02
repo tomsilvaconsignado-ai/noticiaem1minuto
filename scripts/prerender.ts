@@ -6,6 +6,8 @@ import { Article, ClassifiedItem } from '../src/types/database';
 import { generateOpenGraphHtml, generateClassifiedOpenGraphHtml, escapeHtml, DEFAULT_PORTAL_DOMAIN, getArticlePathKey } from '../src/lib/seo';
 import { DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY } from '../src/lib/supabaseConfig';
 import sharp from 'sharp';
+import { getArticleCanonicalUrl } from '../src/lib/seo';
+import { conteudoEstatico, colocarNoRoot, robotsTxt, sitemapXml, sitemapNoticiasXml } from './seo-estatico';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -243,7 +245,11 @@ async function runPrerender() {
     // Slug longo demais para nome de pasta (matérias antigas com o texto inteiro no slug): a página
     // fica em /noticia/<id>/, o mesmo endereço que o botão de compartilhar usa para essas matérias
     const metaBlock = generateOpenGraphHtml({ ...article, imageUrl: previewByArticle.get(article.id) || article.imageUrl }, origin);
-    const html = buildStaticPage(baseHtml, metaBlock, `window.__INITIAL_ARTICLE_SLUG__ = "${escapeHtml(article.slug)}";`);
+    // o texto da matéria vai dentro do HTML: o Google lê sem precisar rodar o JavaScript
+    const html = colocarNoRoot(
+      buildStaticPage(baseHtml, metaBlock, `window.__INITIAL_ARTICLE_SLUG__ = "${escapeHtml(article.slug)}";`),
+      conteudoEstatico(article),
+    );
     writeStaticPage(['noticia', 'noticias'], getArticlePathKey(article), html);
     prerendered[article.id] = `${article.title}\n${article.imageUrl || ''}`;
 
@@ -270,6 +276,19 @@ async function runPrerender() {
     classifiedCount++;
   }
   console.log(`[SSG Pre-render] ${classifiedCount} anúncios dos classificados pré-renderizados em /classificado/.`);
+
+  // 3.c Google: sitemap.xml (todas as matérias), sitemap-noticias.xml (últimas 48 h) e robots.txt
+  const publicadas = articles.filter(a => a.status !== 'draft');
+  const urlDa = (a: Article) => getArticleCanonicalUrl(getArticlePathKey(a), origin);
+  const maisRecente = publicadas.map(a => a.updatedAt || a.createdAt).filter(Boolean).sort().pop();
+  fs.writeFileSync(path.resolve(distDir, 'sitemap.xml'), sitemapXml([
+    { loc: `${origin}/`, lastmod: maisRecente },
+    ...publicadas.map(a => ({ loc: urlDa(a), lastmod: a.updatedAt || a.createdAt })),
+  ]), 'utf-8');
+  fs.writeFileSync(path.resolve(distDir, 'sitemap-noticias.xml'),
+    sitemapNoticiasXml(publicadas.filter(a => a.createdAt).map(a => ({ loc: urlDa(a), title: a.title, publishedAt: a.createdAt! }))), 'utf-8');
+  fs.writeFileSync(path.resolve(distDir, 'robots.txt'), robotsTxt(origin), 'utf-8');
+  console.log(`[SSG Pre-render] sitemap.xml com ${publicadas.length + 1} endereços, sitemap-noticias.xml e robots.txt gerados.`);
 
   // 4. Garante que .nojekyll e 404.html estejam presentes no dist
   const nojekyllSrc = path.resolve(rootDir, 'public/.nojekyll');
